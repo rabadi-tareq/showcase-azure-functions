@@ -16,21 +16,23 @@ namespace HttpTrigger_Push_To_Queue
         {
             _logger = logger;
         }
-
+        
         [Function("PushToAnotherQueue")]
         public async Task<CompoundReturnType> Run([HttpTrigger(AuthorizationLevel.Anonymous, "get", "post")] HttpRequestData requestData)
         {
             _logger.LogInformation($"From Logger -> Running {nameof(PushToAnotherQueue)}");
-
+            
             var response = requestData.CreateResponse();
             await response.WriteStringAsync("Successful execution");
-
+            
             return new CompoundReturnType()
             {
                 HttpResponseData = response,
-                MainMessage = "Main message contenat"
+                MainMessage = "Main message content"
             };
         }
+
+
         
     }
 
