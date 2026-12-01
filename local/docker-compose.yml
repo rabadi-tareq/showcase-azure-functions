@@ -1,0 +1,15 @@
+services:
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: showcase-azurite
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose
+    # Host ports 11000-11002 keep this stack isolated from any other Azurite using the default 10000-10002.
+    ports:
+      - "11000:10000"
+      - "11001:10001"
+      - "11002:10002"
+    volumes:
+      - azurite-data:/data
+
+volumes:
+  azurite-data:

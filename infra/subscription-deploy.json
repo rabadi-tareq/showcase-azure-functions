@@ -27,9 +27,37 @@
         "description": "Lowercase letters/numbers prefix used for globally unique names. Keep this short so storage account names stay within 24 characters."
       }
     },
+    "webhookSecret": {
+      "type": "securestring",
+      "defaultValue": "[newGuid()]",
+      "metadata": {
+        "description": "HMAC secret for the webhook endpoint. Override with a real secret (ideally a Key Vault reference)."
+      }
+    },
+    "entraClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Entra app registration client ID. Leave empty to skip Easy Auth."
+      }
+    },
+    "apimPublisherEmail": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "APIM publisher email. Leave empty to skip APIM."
+      }
+    },
+    "apimFunctionKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Function key APIM sends as x-functions-key. Create it after the first code deploy."
+      }
+    },
     "functionRuntimeVersion": {
       "type": "string",
-      "defaultValue": "8.0",
+      "defaultValue": "10.0",
       "allowedValues": [
         "8.0",
         "10.0"
@@ -100,6 +128,21 @@
           },
           "functionRuntimeVersion": {
             "value": "[parameters('functionRuntimeVersion')]"
+          },
+          "webhookSecret": {
+            "value": "[parameters('webhookSecret')]"
+          },
+          "entraClientId": {
+            "value": "[parameters('entraClientId')]"
+          },
+          "apimPublisherEmail": {
+            "value": "[parameters('apimPublisherEmail')]"
+          },
+          "apimFunctionKey": {
+            "value": "[parameters('apimFunctionKey')]"
+          },
+          "apimName": {
+            "value": "[concat(variables('safePrefix'), '-apim-', variables('nameSeed'))]"
           }
         },
         "template": {
@@ -131,6 +174,21 @@
               "type": "string"
             },
             "functionRuntimeVersion": {
+              "type": "string"
+            },
+            "webhookSecret": {
+              "type": "securestring"
+            },
+            "entraClientId": {
+              "type": "string"
+            },
+            "apimPublisherEmail": {
+              "type": "string"
+            },
+            "apimFunctionKey": {
+              "type": "securestring"
+            },
+            "apimName": {
               "type": "string"
             }
           },
@@ -332,6 +390,34 @@
                       "value": "[reference(resourceId('microsoft.insights/components', parameters('appInsightsName')), '2020-02-02').InstrumentationKey]"
                     },
                     {
+                      "name": "Storage__ConnectionString",
+                      "value": "[concat('DefaultEndpointsProtocol=https;AccountName=', parameters('storageAccountName'), ';EndpointSuffix=', environment().suffixes.storage, ';AccountKey=', listKeys(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), '2023-05-01').keys[0].value)]"
+                    },
+                    {
+                      "name": "Storage__StateStore",
+                      "value": "Blob"
+                    },
+                    {
+                      "name": "Storage__UploadContainer",
+                      "value": "uploads"
+                    },
+                    {
+                      "name": "Webhook__Secret",
+                      "value": "[parameters('webhookSecret')]"
+                    },
+                    {
+                      "name": "Webhook__SignatureHeader",
+                      "value": "X-Webhook-Signature"
+                    },
+                    {
+                      "name": "ExternalGateway__Enabled",
+                      "value": "false"
+                    },
+                    {
+                      "name": "ExternalGateway__BaseUrl",
+                      "value": "https://example.invalid/"
+                    },
+                    {
                       "name": "DEPLOYMENT_STORAGE_CONNECTION_STRING",
                       "value": "[concat('DefaultEndpointsProtocol=https;AccountName=', parameters('storageAccountName'), ';EndpointSuffix=', environment().suffixes.storage, ';AccountKey=', listKeys(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), '2023-05-01').keys[0].value)]"
                     }
@@ -357,6 +443,102 @@
                     "instanceMemoryMB": 512
                   }
                 }
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('entraClientId')))]",
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2024-04-01",
+              "name": "[concat(parameters('functionAppName'), '/authsettingsV2')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', parameters('functionAppName'))]"
+              ],
+              "properties": {
+                "platform": {
+                  "enabled": true
+                },
+                "globalValidation": {
+                  "requireAuthentication": false,
+                  "unauthenticatedClientAction": "AllowAnonymous"
+                },
+                "identityProviders": {
+                  "azureActiveDirectory": {
+                    "enabled": true,
+                    "registration": {
+                      "openIdIssuer": "[concat('https://login.microsoftonline.com/', tenant().tenantId, '/v2.0')]",
+                      "clientId": "[parameters('entraClientId')]"
+                    },
+                    "validation": {
+                      "allowedAudiences": [
+                        "[concat('api://', parameters('entraClientId'))]",
+                        "[parameters('entraClientId')]"
+                      ]
+                    }
+                  }
+                },
+                "login": {
+                  "tokenStore": {
+                    "enabled": false
+                  }
+                }
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('apimPublisherEmail')))]",
+              "type": "Microsoft.ApiManagement/service",
+              "apiVersion": "2023-05-01-preview",
+              "name": "[parameters('apimName')]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Consumption",
+                "capacity": 0
+              },
+              "properties": {
+                "publisherEmail": "[parameters('apimPublisherEmail')]",
+                "publisherName": "Showcase"
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('apimPublisherEmail')))]",
+              "type": "Microsoft.ApiManagement/service/backends",
+              "apiVersion": "2023-05-01-preview",
+              "name": "[concat(parameters('apimName'), '/functions-backend')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ApiManagement/service', parameters('apimName'))]"
+              ],
+              "properties": {
+                "protocol": "http",
+                "url": "[concat('https://', reference(resourceId('Microsoft.Web/sites', parameters('functionAppName')), '2024-04-01').defaultHostName, '/api/v1')]"
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('apimPublisherEmail')))]",
+              "type": "Microsoft.ApiManagement/service/apis",
+              "apiVersion": "2023-05-01-preview",
+              "name": "[concat(parameters('apimName'), '/showcase-api')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ApiManagement/service/backends', parameters('apimName'), 'functions-backend')]"
+              ],
+              "properties": {
+                "displayName": "Showcase API",
+                "path": "v1",
+                "protocols": [
+                  "https"
+                ],
+                "subscriptionRequired": true
+              }
+            },
+            {
+              "condition": "[not(empty(parameters('apimPublisherEmail')))]",
+              "type": "Microsoft.ApiManagement/service/apis/policies",
+              "apiVersion": "2023-05-01-preview",
+              "name": "[concat(parameters('apimName'), '/showcase-api/policy')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ApiManagement/service/apis', parameters('apimName'), 'showcase-api')]"
+              ],
+              "properties": {
+                "format": "rawxml",
+                "value": "[concat('<policies><inbound><base /><rate-limit-by-key calls=\"100\" renewal-period=\"60\" counter-key=\"@(context.Subscription?.Id ?? context.Request.IpAddress)\" /><set-backend-service backend-id=\"functions-backend\" /><set-header name=\"x-functions-key\" exists-action=\"override\"><value>', parameters('apimFunctionKey'), '</value></set-header></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>')]"
               }
             }
           ],

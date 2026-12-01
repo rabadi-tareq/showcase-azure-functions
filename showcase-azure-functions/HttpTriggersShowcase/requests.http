@@ -1,0 +1,159 @@
+@host = http://localhost:7071/api/v1
+@functionKey = local-any-value
+@webhookSecret = local-dev-placeholder-secret-change-me
+
+### 1. Create order (happy path) - Function key required. Expect 202 + Location.
+POST {{host}}/orders
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+Idempotency-Key: order-001
+X-Correlation-ID: smoke-001
+
+{
+  "customerId": "c-100",
+  "lines": [ { "sku": "A1", "quantity": 2 } ]
+}
+
+### 2. Duplicate Idempotency-Key. Expect the stored 202 replayed (Idempotent-Replayed: true), nothing re-queued.
+POST {{host}}/orders
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+Idempotency-Key: order-001
+
+{
+  "customerId": "c-100",
+  "lines": [ { "sku": "A1", "quantity": 2 } ]
+}
+
+### 3. Missing Idempotency-Key. Expect 400.
+POST {{host}}/orders
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+
+{
+  "customerId": "c-100",
+  "lines": [ { "sku": "A1", "quantity": 2 } ]
+}
+
+### 4. Invalid body. Expect 400 ValidationProblemDetails.
+POST {{host}}/orders
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+Idempotency-Key: order-bad
+
+{
+  "customerId": "c-100",
+  "lines": [ { "sku": "A1", "quantity": 0 } ]
+}
+
+### 5. Missing x-functions-key. Expect 401 from the host (only enforced when the host auth level applies; locally the key is not checked).
+POST {{host}}/orders
+Content-Type: application/json
+Idempotency-Key: order-nokey
+
+{
+  "customerId": "c-100",
+  "lines": [ { "sku": "A1", "quantity": 1 } ]
+}
+
+### 6. Order status. Replace the id with the one from the Location header of request 1.
+# X-MS-CLIENT-PRINCIPAL below is Base64 of:
+# {"auth_typ":"aad","name_typ":"name","role_typ":"roles","claims":[{"typ":"name","val":"Ada Lovelace"}]}
+GET {{host}}/orders/00000000-0000-0000-0000-000000000000/status?includeDetails=true
+X-MS-CLIENT-PRINCIPAL: eyJhdXRoX3R5cCI6ImFhZCIsIm5hbWVfdHlwIjoibmFtZSIsInJvbGVfdHlwIjoicm9sZXMiLCJjbGFpbXMiOlt7InR5cCI6Im5hbWUiLCJ2YWwiOiJBZGEgTG92ZWxhY2UifV19
+
+### 7. Order status without the principal header. Expect 401.
+GET {{host}}/orders/00000000-0000-0000-0000-000000000000/status
+
+### 8. Webhook with a valid signature. Compute HMAC-SHA256 (hex) of the exact body with the secret and paste it below.
+# PowerShell:
+# $b='{"id":"evt-1","type":"order.created"}'; $h=[System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes('local-dev-placeholder-secret-change-me')); ([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($b)))-replace '-','').ToLower()
+POST {{host}}/webhooks/events
+Content-Type: application/json
+X-Webhook-Signature: PASTE_COMPUTED_HEX_HERE
+
+{"id":"evt-1","type":"order.created"}
+
+### 9. Webhook with an invalid signature. Expect 401.
+POST {{host}}/webhooks/events
+Content-Type: application/json
+X-Webhook-Signature: deadbeef
+
+{"id":"evt-1","type":"order.created"}
+
+### 10. Request a document upload URL. Expect 200 with uploadUrl + expiresAt.
+POST {{host}}/documents/upload-url
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+
+{
+  "fileName": "report.pdf",
+  "contentType": "application/pdf",
+  "sizeBytes": 1048576
+}
+
+### 11. Upload URL with a disallowed type. Expect 400.
+POST {{host}}/documents/upload-url
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+
+{
+  "fileName": "malware.exe",
+  "contentType": "application/x-msdownload",
+  "sizeBytes": 1024
+}
+
+### 12. Upload the bytes straight to blob storage with the SAS URL from request 10 (not through the Function).
+# PUT <uploadUrl>
+# x-ms-blob-type: BlockBlob
+# Content-Type: application/pdf
+#
+# <file bytes>
+
+### 13. Streamed export. Replace the id with the documentId from request 10 after uploading.
+GET {{host}}/documents/00000000-0000-0000-0000-000000000000/export
+x-functions-key: {{functionKey}}
+
+### 14. Health probe (anonymous). Expect 200, or 503 if storage is down.
+GET {{host}}/health
+
+### 14a. Range download. Expect 206 with Content-Range after a document has been uploaded.
+GET {{host}}/documents/00000000-0000-0000-0000-000000000000/export
+x-functions-key: {{functionKey}}
+Range: bytes=0-1023
+
+### 14b. Server-Sent Events. Streams status changes until completed/failed or two minutes.
+GET {{host}}/orders/00000000-0000-0000-0000-000000000000/events
+x-functions-key: {{functionKey}}
+Accept: text/event-stream
+
+### 15. List orders: filter, sort, page. Follow the Link header's rel="next" for the next page.
+GET {{host}}/orders?status=accepted&sort=createdAt&limit=2
+x-functions-key: {{functionKey}}
+
+### 16. Get one order. Note the ETag response header; replace the id with a real order id.
+# Repeat with If-None-Match: <etag> to get 304.
+GET {{host}}/orders/00000000-0000-0000-0000-000000000000
+x-functions-key: {{functionKey}}
+
+### 17. Patch the customer with optimistic concurrency. Expect 200 with a new ETag; 412 if stale; 428 if If-Match is missing.
+PATCH {{host}}/orders/00000000-0000-0000-0000-000000000000
+Content-Type: application/json
+x-functions-key: {{functionKey}}
+If-Match: "PASTE_ETAG_HERE"
+
+{ "customerId": "c-200" }
+
+### 18. Cancel an order. Expect 204; 409 if it already completed.
+DELETE {{host}}/orders/00000000-0000-0000-0000-000000000000
+x-functions-key: {{functionKey}}
+
+### 19. Webhook with replay protection (set Webhook__RequireTimestamp=true).
+# Sign "<timestamp>.<body>" with HMAC-SHA256 (hex) and send the Unix-seconds timestamp.
+# Sending the same event id twice returns 409; a timestamp outside the tolerance returns 401.
+POST {{host}}/webhooks/events
+Content-Type: application/json
+X-Webhook-Timestamp: PASTE_UNIX_SECONDS_HERE
+X-Webhook-Signature: PASTE_COMPUTED_HEX_HERE
+
+{"id":"evt-2","type":"order.created"}

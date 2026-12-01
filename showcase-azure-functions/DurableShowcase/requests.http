@@ -1,0 +1,55 @@
+@host = http://localhost:7072/api/v1
+@key = order-demo-001
+
+### Start a small order (no approval needed). Re-sending with the same Idempotency-Key returns the same instance.
+POST {{host}}/orders/saga
+Content-Type: application/json
+Idempotency-Key: {{key}}
+
+{ "customerId": "c1", "lines": [ { "sku": "SKU-1", "quantity": 2, "unitPrice": 10.0 } ] }
+
+### Poll status (progress = current step, result = final outcome)
+GET {{host}}/orders/saga/{{key}}
+
+### Start a large order (total >= 1000, waits for approval)
+POST {{host}}/orders/saga
+Content-Type: application/json
+Idempotency-Key: big-001
+
+{ "customerId": "c1", "lines": [ { "sku": "BIG", "quantity": 1, "unitPrice": 5000.0 } ] }
+
+### Approve it
+POST {{host}}/orders/saga/big-001/approval
+Content-Type: application/json
+
+{ "approved": true, "approver": "manager", "comment": "ok" }
+
+### Reject instead (use a different order, since a decision can only be made once)
+POST {{host}}/orders/saga/big-001/approval
+Content-Type: application/json
+
+{ "approved": false, "approver": "manager", "comment": "too risky" }
+
+### Payment failure: payment is declined, inventory is released (compensated)
+POST {{host}}/orders/saga
+Content-Type: application/json
+Idempotency-Key: declined-001
+
+{ "customerId": "declined", "lines": [ { "sku": "SKU-1", "quantity": 1, "unitPrice": 10.0 } ] }
+
+### Shipping failure: payment is refunded, then inventory is released
+POST {{host}}/orders/saga
+Content-Type: application/json
+Idempotency-Key: noship-001
+
+{ "customerId": "c1", "lines": [ { "sku": "NOSHIP-1", "quantity": 1, "unitPrice": 10.0 } ] }
+
+### Out of stock
+POST {{host}}/orders/saga
+Content-Type: application/json
+Idempotency-Key: oos-001
+
+{ "customerId": "c1", "lines": [ { "sku": "OUT-1", "quantity": 1, "unitPrice": 10.0 } ] }
+
+### Terminate a running saga (hard stop, no compensation)
+DELETE {{host}}/orders/saga/big-001
